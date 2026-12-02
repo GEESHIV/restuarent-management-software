@@ -31,23 +31,74 @@ export function OwnerReports() {
   const totalRevenue = orders.filter((o) => o.payment_status === "paid").reduce((s, o) => s + Number(o.total), 0);
   const totalExpense = expenses.reduce((s, e) => s + Number(e.amount), 0);
 
+  const last30 = useMemo(() => {
+    const localDateKey = (value: Date) =>
+      `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+    const now = new Date();
+    now.setHours(23, 59, 59, 999);
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - 29);
+
+    const periodOrders = orders.filter((order) => {
+      const date = new Date(order.created_at);
+      return date >= start && date <= now;
+    });
+    const periodExpenses = expenses.filter((expense) => {
+      const date = new Date(`${expense.date}T23:59:59`);
+      return date >= start && date <= now;
+    });
+    const revenue = periodOrders
+      .filter((order) => order.payment_status === "paid")
+      .reduce((sum, order) => sum + Number(order.total), 0);
+    const expenseTotal = periodExpenses.reduce((sum, expense) => sum + Number(expense.amount), 0);
+
+    const days: { label: string; fullLabel: string; revenue: number; orders: number }[] = [];
+    for (let i = 29; i >= 0; i--) {
+      const date = new Date();
+      date.setHours(0, 0, 0, 0);
+      date.setDate(date.getDate() - i);
+      const key = localDateKey(date);
+      const dayOrders = periodOrders.filter((order) =>
+        localDateKey(new Date(order.created_at)) === key
+      );
+      const dayRevenue = dayOrders
+        .filter((order) => order.payment_status === "paid")
+        .reduce((sum, order) => sum + Number(order.total), 0);
+      days.push({
+        label: date.toLocaleDateString("en-IN", { day: "numeric", month: "short" }),
+        fullLabel: date.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }),
+        revenue: dayRevenue,
+        orders: dayOrders.length,
+      });
+    }
+    return {
+      revenue,
+      expenseTotal,
+      netProfit: revenue - expenseTotal,
+      orderCount: periodOrders.length,
+      paidOrderCount: periodOrders.filter((order) => order.payment_status === "paid").length,
+      days,
+    };
+  }, [orders, expenses]);
+
   const methodBreakdown = useMemo(() => {
     const map: Record<string, number> = { cash: 0, upi: 0, card: 0 };
-    payments.filter((p) => isToday(p.created_at)).forEach((p) => { map[p.method] = (map[p.method] ?? 0) + Number(p.amount); });
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - 29);
+    const end = new Date();
+    end.setHours(23, 59, 59, 999);
+    payments.filter((payment) => {
+      const date = new Date(payment.created_at);
+      return date >= start && date <= end;
+    }).forEach((payment) => {
+      map[payment.method] = (map[payment.method] ?? 0) + Number(payment.amount);
+    });
     return map;
   }, [payments]);
 
-  const last7 = useMemo(() => {
-    const days: { label: string; revenue: number }[] = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(); d.setDate(d.getDate() - i);
-      const key = d.toISOString().slice(0, 10);
-      const rev = orders.filter((o) => o.payment_status === "paid" && o.created_at.slice(0, 10) === key).reduce((s, o) => s + Number(o.total), 0);
-      days.push({ label: d.toLocaleDateString("en-IN", { weekday: "short" }), revenue: rev });
-    }
-    return days;
-  }, [orders]);
-  const maxRev = Math.max(1, ...last7.map((d) => d.revenue));
+  const maxRev = Math.max(1, ...last30.days.map((day) => day.revenue));
 
   async function removeExpense(id: string) {
     const { error } = await supabase.from("expenses").delete().eq("id", id);
@@ -56,8 +107,16 @@ export function OwnerReports() {
 
   return (
     <div>
-      <PageHeader title="Reports & Expenses" subtitle="Sales performance, payments and expense tracking"
+      <PageHeader title="Reports & Expenses" subtitle="30-day sales, payments and expense tracking"
         actions={<Button onClick={() => setShowExpense(true)}><Plus size={16} /> Add Expense</Button>} />
+      <h2 className="mb-3 font-display text-base font-bold text-stone-800">Last 30 days</h2>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard label="Revenue" value={formatMoney(last30.revenue, currency)} icon={<TrendingUp size={18} />} accent="emerald" hint={`${last30.paidOrderCount} paid orders`} />
+        <StatCard label="Orders" value={String(last30.orderCount)} icon={<Receipt size={18} />} accent="sky" hint={`${last30.paidOrderCount} completed payments`} />
+        <StatCard label="Expenses" value={formatMoney(last30.expenseTotal, currency)} icon={<ArrowDownRight size={18} />} accent="red" />
+        <StatCard label="Net Profit" value={formatMoney(last30.netProfit, currency)} icon={<Wallet size={18} />} accent="amber" hint="Revenue minus expenses" />
+      </div>
+      <h2 className="mb-3 mt-5 font-display text-base font-bold text-stone-800">Today and overall</h2>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label="Today's Revenue" value={formatMoney(todaysRevenue, currency)} icon={<TrendingUp size={18} />} accent="emerald" />
         <StatCard label="Today's Expenses" value={formatMoney(todaysExpense, currency)} icon={<ArrowDownRight size={18} />} accent="red" />
@@ -66,20 +125,24 @@ export function OwnerReports() {
       </div>
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-4 font-display text-lg font-bold text-stone-900">Revenue — last 7 days</h2>
+          <h2 className="mb-4 font-display text-lg font-bold text-stone-900">Revenue — last 30 days</h2>
           <div className="flex h-48 items-end justify-between gap-2">
-            {last7.map((d) => (
-              <div key={d.label} className="flex flex-1 flex-col items-center gap-2">
+            {last30.days.map((day, index) => (
+              <div key={day.fullLabel} className="flex min-w-0 flex-1 flex-col items-center gap-2">
                 <div className="flex w-full flex-1 items-end">
-                  <div className="w-full rounded-t-lg bg-gradient-to-t from-emerald-500 to-emerald-400 transition-all" style={{ height: `${(d.revenue / maxRev) * 100}%`, minHeight: d.revenue > 0 ? "4px" : "0" }} title={formatMoney(d.revenue, currency)} />
+                  <div
+                    className="w-full rounded-t bg-gradient-to-t from-emerald-500 to-emerald-400 transition-all"
+                    style={{ height: `${(day.revenue / maxRev) * 100}%`, minHeight: day.revenue > 0 ? "4px" : "0" }}
+                    title={`${day.fullLabel}: ${formatMoney(day.revenue, currency)} · ${day.orders} orders`}
+                  />
                 </div>
-                <span className="text-xs text-stone-500">{d.label}</span>
+                <span className="hidden text-[10px] text-stone-500 sm:block">{index % 5 === 0 || index === 29 ? day.label : ""}</span>
               </div>
             ))}
           </div>
         </div>
         <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-4 font-display text-lg font-bold text-stone-900">Payment methods (today)</h2>
+          <h2 className="mb-4 font-display text-lg font-bold text-stone-900">Payment methods — last 30 days</h2>
           <div className="space-y-3">
             {Object.entries(methodBreakdown).map(([m, amt]) => {
               const total = Object.values(methodBreakdown).reduce((s, x) => s + x, 0);
