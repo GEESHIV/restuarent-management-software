@@ -134,6 +134,7 @@ export interface Payment {
   restaurant_id: string;
   amount: number;
   method: PaymentMethod;
+  payment_batch_id?: string | null;
   created_at: string;
 }
 

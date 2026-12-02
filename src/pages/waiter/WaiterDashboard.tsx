@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Table2, Plus, Receipt, Send, Wallet, Share2, Clock, CheckCircle2, ShoppingCart, Minus, ChefHat, Bell, PhoneCall } from "lucide-react";
+import { Table2, Plus, Receipt, Send, Wallet, Share2, Clock, CheckCircle2, ShoppingCart, Minus, Bell, PhoneCall } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { useRealtimeQuery } from "@/lib/useRealtime";
@@ -13,7 +13,7 @@ import { TABLE_STATUS_LABEL, TABLE_STATUS_COLOR, ORDER_STATUS_LABEL, ORDER_STATU
 import { formatMoney, computeTotals, timeAgo, elapsedMin } from "@/lib/format";
 import { getMenuItemPrice, getMenuSizes, hasMenuSizes, menuSizeLabel } from "@/lib/menuPricing";
 import { useRealtimeAlerts } from "@/lib/useRealtimeAlerts";
-import type { MenuItem, MenuSize, Order, OrderItem, Restaurant, RestaurantTable, WaiterCall } from "@/types";
+import type { MenuItem, MenuSize, Order, OrderItem, Payment, Restaurant, RestaurantTable, WaiterCall } from "@/types";
 
 export function WaiterTables() {
   const { restaurant } = useAuth();
@@ -26,7 +26,7 @@ export function WaiterTables() {
   const { data: menu } = useRealtimeQuery<MenuItem>({ table: "menu_items", filterColumn: "restaurant_id", filterValue: rid, select: "*, category:categories(id,name)", orderBy: { column: "sort_order", ascending: true } });
 
   const [orderTable, setOrderTable] = useState<RestaurantTable | null>(null);
-  const [billOrder, setBillOrder] = useState<Order | null>(null);
+  const [billOrders, setBillOrders] = useState<Order[]>([]);
   const pendingCalls = calls.filter((call) => call.status === "pending");
   const alertEvents = useMemo(() => [
     ...orders.filter((order) => order.status === "pending").map((order) => ({
@@ -43,6 +43,15 @@ export function WaiterTables() {
   const activeOrderByTable = useMemo(() => {
     const map: Record<string, Order> = {};
     orders.forEach((o) => { if (o.table_id && ["pending", "accepted", "preparing", "ready", "served"].includes(o.status)) { if (!map[o.table_id]) map[o.table_id] = o; } });
+    return map;
+  }, [orders]);
+  const unpaidOrdersByTable = useMemo(() => {
+    const map: Record<string, Order[]> = {};
+    orders.forEach((order) => {
+      if (order.table_id && order.payment_status === "unpaid" && order.status !== "cancelled") {
+        (map[order.table_id] ??= []).push(order);
+      }
+    });
     return map;
   }, [orders]);
 
@@ -94,22 +103,26 @@ export function WaiterTables() {
                   </div>
                 )}
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <Button size="sm" onClick={() => setOrderTable(t)}><Plus size={14} /> {activeOrder ? "Add items" : "New order"}</Button>
-                  {activeOrder && <Button size="sm" variant="outline" onClick={() => setBillOrder(activeOrder)}><Receipt size={14} /> Bill</Button>}
+                  <Button size="sm" onClick={() => setOrderTable(t)}><Plus size={14} /> New order</Button>
+                  {(unpaidOrdersByTable[t.id]?.length ?? 0) > 0 && (
+                    <Button size="sm" variant="outline" onClick={() => setBillOrders(unpaidOrdersByTable[t.id])}>
+                      <Receipt size={14} /> Bill ({unpaidOrdersByTable[t.id].length})
+                    </Button>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
       )}
-      {orderTable && <TakeOrderModal table={orderTable} restaurantId={rid!} currency={currency} gstPercentage={restaurant?.gst_percentage ?? 0} servicePercentage={restaurant?.service_charge_percentage ?? 0} menu={menu} existingOrder={activeOrderByTable[orderTable.id] ?? null} onClose={() => setOrderTable(null)} onSent={() => { setOrderTable(null); notify("Order sent to kitchen", "success"); }} />}
-      {billOrder && <BillModal order={billOrder} restaurantId={rid!} currency={currency} restaurant={restaurant!} onClose={() => setBillOrder(null)} onPaid={() => notify("Payment recorded", "success")} />}
+      {orderTable && <TakeOrderModal table={orderTable} restaurantId={rid!} currency={currency} gstPercentage={restaurant?.gst_percentage ?? 0} servicePercentage={restaurant?.service_charge_percentage ?? 0} menu={menu} onClose={() => setOrderTable(null)} onSent={() => { setOrderTable(null); notify("Order sent to kitchen", "success"); }} />}
+      {billOrders.length > 0 && <BillModal orders={billOrders} currency={currency} restaurant={restaurant!} onClose={() => setBillOrders([])} onPaid={() => notify("Payment recorded", "success")} />}
     </div>
   );
 }
 
-function TakeOrderModal({ table, restaurantId, currency, gstPercentage, servicePercentage, menu, existingOrder, onClose, onSent }: {
-  table: RestaurantTable; restaurantId: string; currency: string; gstPercentage: number; servicePercentage: number; menu: MenuItem[]; existingOrder: Order | null; onClose: () => void; onSent: () => void;
+function TakeOrderModal({ table, restaurantId, currency, gstPercentage, servicePercentage, menu, onClose, onSent }: {
+  table: RestaurantTable; restaurantId: string; currency: string; gstPercentage: number; servicePercentage: number; menu: MenuItem[]; onClose: () => void; onSent: () => void;
 }) {
   const { notify } = useToast();
   const [cart, setCart] = useState<Record<string, { item: MenuItem; qty: number; note: string; size: MenuSize | null }>>({});
@@ -117,12 +130,7 @@ function TakeOrderModal({ table, restaurantId, currency, gstPercentage, serviceP
   const [instructions, setInstructions] = useState("");
   const [catFilter, setCatFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [existingItems, setExistingItems] = useState<OrderItem[]>([]);
   const [sending, setSending] = useState(false);
-
-  useEffect(() => {
-    if (existingOrder) { supabase.from("order_items").select("*").eq("order_id", existingOrder.id).then(({ data }) => setExistingItems((data as OrderItem[]) ?? [])); }
-  }, [existingOrder]);
 
   const categories = useMemo(() => {
     const seen = new Map<string, string>(); menu.forEach((m) => { if (m.category && !seen.has(m.category.id)) seen.set(m.category.id, m.category.name); });
@@ -152,26 +160,13 @@ function TakeOrderModal({ table, restaurantId, currency, gstPercentage, serviceP
     if (Object.keys(cart).length === 0) { notify("Add at least one item", "error"); return; }
     setSending(true);
     try {
-      let orderId: string;
-      if (existingOrder) {
-        orderId = existingOrder.id;
-        const newItems = Object.values(cart).map(({ item, qty, note, size }) => ({ order_id: orderId, restaurant_id: restaurantId, menu_item_id: item.id, name: size ? `${item.name} (${menuSizeLabel(size)})` : item.name, price: getMenuItemPrice(item, size), item_size: size, quantity: qty, is_veg: item.is_veg, emoji: item.emoji, special_instructions: note || null, status: "pending" as const }));
-        const { error: itemErr } = await supabase.from("order_items").insert(newItems);
-        if (itemErr) throw itemErr;
-        const { data: allItems } = await supabase.from("order_items").select("price, quantity").eq("order_id", orderId);
-        const sub = (allItems ?? []).reduce((s, it: any) => s + Number(it.price) * it.quantity, 0);
-        const t = computeTotals(sub, gstPercentage, servicePercentage);
-        const { error: ordErr } = await supabase.from("orders").update({ subtotal: t.subtotal, tax_amount: t.tax_amount, service_charge: t.service_charge, total: t.total, item_count: (allItems ?? []).reduce((s: number, it: any) => s + it.quantity, 0), status: existingOrder.status === "pending" ? "accepted" : existingOrder.status }).eq("id", orderId);
-        if (ordErr) throw ordErr;
-      } else {
-        const { data: newOrder, error: ordErr } = await supabase.from("orders").insert({ restaurant_id: restaurantId, table_id: table.id, order_type: "dine_in", order_channel: "waiter", status: "pending", special_instructions: instructions.trim() || null, subtotal: totals.subtotal, tax_amount: totals.tax_amount, service_charge: totals.service_charge, total: totals.total, item_count: totalItems, payment_status: "unpaid" }).select("id").single();
-        if (ordErr) throw ordErr;
-        orderId = newOrder.id;
-        const newItems = Object.values(cart).map(({ item, qty, note, size }) => ({ order_id: orderId, restaurant_id: restaurantId, menu_item_id: item.id, name: size ? `${item.name} (${menuSizeLabel(size)})` : item.name, price: getMenuItemPrice(item, size), item_size: size, quantity: qty, is_veg: item.is_veg, emoji: item.emoji, special_instructions: note || null, status: "pending" as const }));
-        const { error: itemErr } = await supabase.from("order_items").insert(newItems);
-        if (itemErr) throw itemErr;
-        await supabase.from("restaurant_tables").update({ status: "occupied" }).eq("id", table.id);
-      }
+      const { data: newOrder, error: ordErr } = await supabase.from("orders").insert({ restaurant_id: restaurantId, table_id: table.id, order_type: "dine_in", order_channel: "waiter", status: "pending", special_instructions: instructions.trim() || null, subtotal: totals.subtotal, tax_amount: totals.tax_amount, service_charge: totals.service_charge, total: totals.total, item_count: totalItems, payment_status: "unpaid" }).select("id").single();
+      if (ordErr) throw ordErr;
+      const newItems = Object.values(cart).map(({ item, qty, note, size }) => ({ order_id: newOrder.id, restaurant_id: restaurantId, menu_item_id: item.id, name: size ? `${item.name} (${menuSizeLabel(size)})` : item.name, price: getMenuItemPrice(item, size), item_size: size, quantity: qty, is_veg: item.is_veg, emoji: item.emoji, special_instructions: note || null, status: "pending" as const }));
+      const { error: itemErr } = await supabase.from("order_items").insert(newItems);
+      if (itemErr) throw itemErr;
+      const { error: tableErr } = await supabase.from("restaurant_tables").update({ status: "occupied" }).eq("id", table.id);
+      if (tableErr) throw tableErr;
       onSent();
     } catch (err: any) { notify(err.message || "Failed to send order", "error"); } finally { setSending(false); }
   }
@@ -222,10 +217,8 @@ function TakeOrderModal({ table, restaurantId, currency, gstPercentage, serviceP
         <div className="lg:col-span-2">
           <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4">
             <h3 className="mb-3 flex items-center gap-2 font-semibold text-stone-900"><ShoppingCart size={16} /> Cart ({totalItems})</h3>
-            {Object.values(cart).length === 0 && existingItems.length === 0 ? <p className="py-6 text-center text-sm text-stone-400">Cart is empty</p> : (
+            {Object.values(cart).length === 0 ? <p className="py-6 text-center text-sm text-stone-400">Cart is empty</p> : (
               <div className="max-h-[260px] space-y-2 overflow-y-auto">
-                {existingItems.length > 0 && <p className="text-xs font-semibold uppercase text-stone-400">Already on this order</p>}
-                {existingItems.map((it) => <div key={it.id} className="flex items-center justify-between rounded-lg bg-white px-3 py-2 text-xs"><span className="text-stone-700">{it.emoji} {it.name} × {it.quantity}</span><span className="text-stone-500">{formatMoney(it.price * it.quantity, currency)}</span></div>)}
                 {Object.values(cart).map(({ item, qty, note, size }) => (
                   <div key={item.id} className="rounded-lg bg-white px-3 py-2">
                     <div className="flex items-center justify-between text-sm"><span className="text-stone-900">{item.emoji} {item.name}{size ? ` (${menuSizeLabel(size)})` : ""} × {qty}</span><span className="font-medium text-stone-900">{formatMoney(getMenuItemPrice(item, size) * qty, currency)}</span></div>
@@ -249,8 +242,8 @@ function TakeOrderModal({ table, restaurantId, currency, gstPercentage, serviceP
   );
 }
 
-export function BillModal({ order, restaurantId, currency, restaurant, onClose, onPaid }: {
-  order: Order; restaurantId: string; currency: string; restaurant: Restaurant; onClose: () => void; onPaid: () => void;
+export function BillModal({ orders: billOrders, currency, restaurant, onClose, onPaid }: {
+  orders: Order[]; currency: string; restaurant: Restaurant; onClose: () => void; onPaid: () => void;
 }) {
   const { notify } = useToast();
   const [items, setItems] = useState<OrderItem[]>([]);
@@ -258,63 +251,100 @@ export function BillModal({ order, restaurantId, currency, restaurant, onClose, 
   const [method, setMethod] = useState<"cash" | "upi" | "card">("cash");
   const [paying, setPaying] = useState(false);
   const [paymentRecorded, setPaymentRecorded] = useState(false);
+  const order = billOrders[0];
+  const billTotal = billOrders.reduce((sum, billOrder) => sum + Number(billOrder.total), 0);
+  const billSubtotal = billOrders.reduce((sum, billOrder) => sum + Number(billOrder.subtotal), 0);
+  const billTax = billOrders.reduce((sum, billOrder) => sum + Number(billOrder.tax_amount), 0);
+  const billService = billOrders.reduce((sum, billOrder) => sum + Number(billOrder.service_charge), 0);
   const upiId = restaurant.upi_id?.trim() ?? "";
   const upiName = restaurant.upi_name?.trim() ?? "";
   const upiUri = upiId && upiName
     ? `upi://pay?${new URLSearchParams({
         pa: upiId,
         pn: upiName,
-        am: Number(order.total).toFixed(2),
+        am: billTotal.toFixed(2),
         cu: "INR",
         tn: `Bill ${order.table?.name ? `Table ${order.table.name}` : order.id}`,
       }).toString()}`
     : "";
 
   useEffect(() => {
-    supabase.from("order_items").select("*").eq("order_id", order.id).order("created_at", { ascending: true }).then(({ data }) => { setItems((data as OrderItem[]) ?? []); setLoading(false); });
-  }, [order.id]);
+    supabase.from("order_items").select("*").in("order_id", billOrders.map((billOrder) => billOrder.id)).order("created_at", { ascending: true }).then(({ data, error }) => {
+      if (error) {
+        notify(error.message, "error");
+      } else {
+        setItems((data as OrderItem[]) ?? []);
+      }
+      setLoading(false);
+    });
+  }, [billOrders, notify]);
 
   async function recordPayment() {
     setPaying(true);
-    const { error: payErr } = await supabase.from("payments").insert({ order_id: order.id, restaurant_id: restaurantId, amount: order.total, method });
-    if (payErr) { setPaying(false); notify(payErr.message, "error"); return; }
-    const { error: ordErr } = await supabase.from("orders").update({ payment_status: "paid", payment_method: method, status: "completed" }).eq("id", order.id);
-    if (ordErr) { setPaying(false); notify(ordErr.message, "error"); return; }
-    if (order.table_id) await supabase.from("restaurant_tables").update({ status: "available" }).eq("id", order.table_id);
-    setPaying(false); setPaymentRecorded(true); onPaid();
+    try {
+      const { error } = await supabase.rpc("settle_table_orders", {
+        p_order_ids: billOrders.map((billOrder) => billOrder.id),
+        p_method: method,
+      });
+      if (error) {
+        notify(error.message, "error");
+        return;
+      }
+      setPaymentRecorded(true);
+      onPaid();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Unable to record payment", "error");
+    } finally {
+      setPaying(false);
+    }
   }
 
   function shareWhatsApp() {
-    const lines = items.map((it) => `• ${it.emoji} ${it.name} ×${it.quantity} = ${formatMoney(it.price * it.quantity, currency)}`);
-    const msg = `*Bill — Table ${order.table?.name ?? ""}*\n\n${lines.join("\n")}\n\nSubtotal: ${formatMoney(order.subtotal, currency)}\nTax: ${formatMoney(order.tax_amount, currency)}\nService: ${formatMoney(order.service_charge, currency)}\n*Total: ${formatMoney(order.total, currency)}*\n\nThank you for dining with us! 🍽️`;
+    const lines = billOrders.flatMap((billOrder, index) => [
+      `*Order ${index + 1} · ${new Date(billOrder.created_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}*`,
+      ...items.filter((item) => item.order_id === billOrder.id).map((item) => `• ${item.emoji} ${item.name} ×${item.quantity} = ${formatMoney(item.price * item.quantity, currency)}`),
+      `Order total: ${formatMoney(billOrder.total, currency)}`,
+      "",
+    ]);
+    const msg = `*Bill — ${order.table?.name ? `Table ${order.table.name}` : order.order_type}*\n\n${lines.join("\n")}Subtotal: ${formatMoney(billSubtotal, currency)}\nTax: ${formatMoney(billTax, currency)}\nService: ${formatMoney(billService, currency)}\n*Total: ${formatMoney(billTotal, currency)}*\n\nThank you for dining with us!`;
     window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank");
   }
 
   const canRecordPayment = method !== "upi" || Boolean(upiUri);
+  const alreadyPaid = billOrders.every((billOrder) => billOrder.payment_status === "paid");
 
   if (loading) return <Modal open onClose={onClose} title="Bill"><p className="text-sm text-stone-400">Loading…</p></Modal>;
 
   return (
-    <Modal open onClose={onClose} title={`Bill — Table ${order.table?.name ?? "Order"}`} maxWidth="max-w-md">
+    <Modal open onClose={onClose} title={`Bill — ${order.table?.name ? `Table ${order.table.name}` : order.order_type}`} maxWidth="max-w-md">
       <div className="space-y-4">
         <div className="rounded-xl border-2 border-dashed border-stone-300 p-4">
-          <div className="mb-3 text-center"><p className="font-display text-lg font-bold text-stone-900">{restaurant.name}</p><p className="text-xs text-stone-500">Table {order.table?.name} · {new Date(order.created_at).toLocaleString("en-IN")}</p></div>
+          <div className="mb-3 text-center"><p className="font-display text-lg font-bold text-stone-900">{restaurant.name}</p><p className="text-xs text-stone-500">{order.table ? `Table ${order.table.name}` : order.order_type} · {billOrders.length} {billOrders.length === 1 ? "order" : "orders"}</p></div>
           <div className="divide-y divide-stone-100">
-            {items.map((it) => (
-              <div key={it.id} className="flex items-center justify-between py-2 text-sm">
-                <div className="flex items-center gap-2"><span>{it.emoji}</span><div><p className="text-stone-900">{it.name}</p><p className="text-xs text-stone-500">{it.quantity} × {formatMoney(it.price, currency)}</p></div></div>
-                <span className="font-medium text-stone-900">{formatMoney(it.price * it.quantity, currency)}</span>
+            {billOrders.map((billOrder, index) => (
+              <div key={billOrder.id} className="py-2">
+                <div className="mb-1 flex justify-between text-xs font-semibold text-stone-500">
+                  <span>Order {index + 1}</span>
+                  <span>{new Date(billOrder.created_at).toLocaleString("en-IN")}</span>
+                </div>
+                {items.filter((item) => item.order_id === billOrder.id).map((item) => (
+                  <div key={item.id} className="flex items-center justify-between py-1 text-sm">
+                    <div className="flex items-center gap-2"><span>{item.emoji}</span><div><p className="text-stone-900">{item.name}</p><p className="text-xs text-stone-500">{item.quantity} × {formatMoney(item.price, currency)}</p></div></div>
+                    <span className="font-medium text-stone-900">{formatMoney(item.price * item.quantity, currency)}</span>
+                  </div>
+                ))}
+                <div className="mt-1 flex justify-between text-xs font-medium text-stone-600"><span>Order total</span><span>{formatMoney(billOrder.total, currency)}</span></div>
               </div>
             ))}
           </div>
           <div className="mt-3 space-y-1 border-t border-stone-300 pt-3 text-sm">
-            <div className="flex justify-between"><span className="text-stone-500">Subtotal</span><span>{formatMoney(order.subtotal, currency)}</span></div>
-            <div className="flex justify-between"><span className="text-stone-500">GST</span><span>{formatMoney(order.tax_amount, currency)}</span></div>
-            <div className="flex justify-between"><span className="text-stone-500">Service</span><span>{formatMoney(order.service_charge, currency)}</span></div>
-            <div className="flex justify-between border-t border-stone-300 pt-1 text-base font-bold text-stone-900"><span>Total</span><span>{formatMoney(order.total, currency)}</span></div>
+            <div className="flex justify-between"><span className="text-stone-500">Subtotal</span><span>{formatMoney(billSubtotal, currency)}</span></div>
+            <div className="flex justify-between"><span className="text-stone-500">GST</span><span>{formatMoney(billTax, currency)}</span></div>
+            <div className="flex justify-between"><span className="text-stone-500">Service</span><span>{formatMoney(billService, currency)}</span></div>
+            <div className="flex justify-between border-t border-stone-300 pt-1 text-base font-bold text-stone-900"><span>Combined total</span><span>{formatMoney(billTotal, currency)}</span></div>
           </div>
         </div>
-        {order.payment_status === "paid" || paymentRecorded ? (
+        {alreadyPaid || paymentRecorded ? (
           <div className="space-y-3">
             <div className="flex items-center justify-center gap-2 rounded-xl bg-emerald-50 py-3 text-emerald-700"><CheckCircle2 size={20} /> Paid via {order.payment_method ?? method}</div>
             {restaurant.google_review_url?.trim() ? (
@@ -335,7 +365,7 @@ export function BillModal({ order, restaurantId, currency, restaurant, onClose, 
             {method === "upi" && (
               upiUri ? (
                 <div className="space-y-2">
-                  <QrCard url={upiUri} title={upiName} subtitle={`${upiId} · ${formatMoney(order.total, currency)}`} />
+                  <QrCard url={upiUri} title={upiName} subtitle={`${upiId} · ${formatMoney(billTotal, currency)}`} />
                   <p className="text-center text-xs text-amber-700">Ask the customer to complete payment, then verify it in the owner’s UPI app before marking this bill paid.</p>
                 </div>
               ) : (
@@ -344,7 +374,7 @@ export function BillModal({ order, restaurantId, currency, restaurant, onClose, 
             )}
             <div className="flex gap-2">
               <Button variant="outline" onClick={shareWhatsApp} className="flex-1"><Share2 size={16} /> WhatsApp</Button>
-              <Button onClick={recordPayment} disabled={paying || !canRecordPayment} className="flex-1"><Wallet size={16} /> {paying ? "Recording…" : method === "upi" ? "Mark as paid" : "Record Payment"}</Button>
+              <Button onClick={recordPayment} disabled={paying || !canRecordPayment} className="flex-1"><Wallet size={16} /> {paying ? "Recording…" : method === "upi" ? "Mark as paid" : `Pay ${formatMoney(billTotal, currency)}`}</Button>
             </div>
           </>
         )}
@@ -359,38 +389,72 @@ export function WaiterBills() {
   const currency = restaurant?.currency ?? "₹";
   const { notify } = useToast();
   const { data: orders } = useRealtimeQuery<Order>({ table: "orders", filterColumn: "restaurant_id", filterValue: rid, select: "*, table:restaurant_tables(id,name)", orderBy: { column: "created_at", ascending: false } });
-  const [billOrder, setBillOrder] = useState<Order | null>(null);
+  const { data: payments, refresh: refreshPayments } = useRealtimeQuery<Payment>({ table: "payments", filterColumn: "restaurant_id", filterValue: rid, orderBy: { column: "created_at", ascending: false } });
+  const [billOrders, setBillOrders] = useState<Order[]>([]);
   const unpaid = orders.filter((o) => o.payment_status === "unpaid" && o.status !== "cancelled");
   const paid = orders.filter((o) => o.payment_status === "paid");
+  const unpaidGroups = useMemo(() => makeBillGroups(
+    unpaid,
+    (order) => order.table_id ? `table:${order.table_id}` : `order:${order.id}`
+  ), [unpaid]);
+  const paidGroups = useMemo(() => {
+    const batchByOrder = new Map(payments.map((payment) => [payment.order_id, payment.payment_batch_id]));
+    return makeBillGroups(
+      paid,
+      (order) => batchByOrder.get(order.id) ?? `order:${order.id}`
+    );
+  }, [paid, payments]);
 
   return (
     <div>
-      <PageHeader title="Bills & Payments" subtitle={`${unpaid.length} pending, ${paid.length} paid`} />
+      <PageHeader title="Bills & Payments" subtitle={`${unpaidGroups.length} pending bills, ${paidGroups.length} paid bills`} />
       <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-stone-900"><Clock size={18} className="text-amber-500" /> Pending Bills</h2>
-      {unpaid.length === 0 ? <EmptyState icon={<Receipt size={40} />} title="No pending bills" subtitle="All bills are settled." /> : (
+      {unpaidGroups.length === 0 ? <EmptyState icon={<Receipt size={40} />} title="No pending bills" subtitle="All bills are settled." /> : (
         <div className="mb-8 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {unpaid.map((o) => (
-            <button key={o.id} onClick={() => setBillOrder(o)} className="text-left rounded-2xl border border-amber-200 bg-amber-50/50 p-4 shadow-sm transition hover:shadow-md">
-              <div className="flex items-center justify-between"><p className="font-semibold text-stone-900">{o.table ? `Table ${o.table?.name}` : o.order_type}</p><Badge color={ORDER_STATUS_COLOR[o.status] as any}>{ORDER_STATUS_LABEL[o.status]}</Badge></div>
-              <p className="mt-1 text-xs text-stone-500">{o.item_count} items · {timeAgo(o.created_at)}</p>
-              <p className="mt-2 font-display text-xl font-bold text-stone-900">{formatMoney(o.total, currency)}</p>
+          {unpaidGroups.map((group) => {
+            const latestOrder = group.orders[0];
+            return (
+            <button key={group.key} onClick={() => setBillOrders(group.orders)} className="text-left rounded-2xl border border-amber-200 bg-amber-50/50 p-4 shadow-sm transition hover:shadow-md">
+              <div className="flex items-center justify-between"><p className="font-semibold text-stone-900">{latestOrder.table ? `Table ${latestOrder.table.name}` : latestOrder.order_type}</p><Badge color={ORDER_STATUS_COLOR[latestOrder.status] as any}>{ORDER_STATUS_LABEL[latestOrder.status]}</Badge></div>
+              <p className="mt-1 text-xs text-stone-500">{group.orders.length} {group.orders.length === 1 ? "order" : "orders"} · {group.itemCount} items · {timeAgo(latestOrder.created_at)}</p>
+              <p className="mt-2 font-display text-xl font-bold text-stone-900">{formatMoney(group.total, currency)}</p>
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
       <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-stone-900"><CheckCircle2 size={18} className="text-emerald-500" /> Paid Bills</h2>
-      {paid.length === 0 ? <EmptyState icon={<CheckCircle2 size={40} />} title="No paid bills yet" /> : (
+      {paidGroups.length === 0 ? <EmptyState icon={<CheckCircle2 size={40} />} title="No paid bills yet" /> : (
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {paid.slice(0, 12).map((o) => (
-            <button key={o.id} onClick={() => setBillOrder(o)} className="text-left rounded-2xl border border-stone-200 bg-white p-4 shadow-sm transition hover:shadow-md">
-              <div className="flex items-center justify-between"><p className="font-semibold text-stone-900">{o.table ? `Table ${o.table?.name}` : o.order_type}</p><Badge color="green">Paid · {o.payment_method}</Badge></div>
-              <p className="mt-1 text-xs text-stone-500">{o.item_count} items · {timeAgo(o.created_at)}</p>
-              <p className="mt-2 font-display text-xl font-bold text-stone-900">{formatMoney(o.total, currency)}</p>
+          {paidGroups.slice(0, 12).map((group) => {
+            const latestOrder = group.orders[0];
+            return (
+            <button key={group.key} onClick={() => setBillOrders(group.orders)} className="text-left rounded-2xl border border-stone-200 bg-white p-4 shadow-sm transition hover:shadow-md">
+              <div className="flex items-center justify-between"><p className="font-semibold text-stone-900">{latestOrder.table ? `Table ${latestOrder.table.name}` : latestOrder.order_type}</p><Badge color="green">Paid · {latestOrder.payment_method}</Badge></div>
+              <p className="mt-1 text-xs text-stone-500">{group.orders.length} {group.orders.length === 1 ? "order" : "orders"} · {group.itemCount} items · {timeAgo(latestOrder.created_at)}</p>
+              <p className="mt-2 font-display text-xl font-bold text-stone-900">{formatMoney(group.total, currency)}</p>
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
-      {billOrder && <BillModal order={billOrder} restaurantId={rid!} currency={currency} restaurant={restaurant!} onClose={() => setBillOrder(null)} onPaid={() => notify("Payment recorded", "success")} />}
+      {billOrders.length > 0 && <BillModal orders={billOrders} currency={currency} restaurant={restaurant!} onClose={() => setBillOrders([])} onPaid={() => { void refreshPayments(); notify("Payment recorded", "success"); }} />}
     </div>
   );
+}
+
+function makeBillGroups(orders: Order[], getGroupKey: (order: Order) => string) {
+  const groups = new Map<string, Order[]>();
+  orders.forEach((order) => {
+    const key = getGroupKey(order);
+    const group = groups.get(key);
+    if (group) group.push(order);
+    else groups.set(key, [order]);
+  });
+  return Array.from(groups, ([key, groupOrders]) => ({
+    key,
+    orders: groupOrders,
+    total: groupOrders.reduce((sum, order) => sum + Number(order.total), 0),
+    itemCount: groupOrders.reduce((sum, order) => sum + order.item_count, 0),
+  }));
 }
