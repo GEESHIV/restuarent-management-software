@@ -38,7 +38,7 @@ export function WaiterTables() {
       message: `Table ${call.table?.name ?? "unknown"} is calling for a waiter`,
     })),
   ], [orders, pendingCalls]);
-  const { soundEnabled, turnSoundOn } = useRealtimeAlerts(alertEvents, ordersLoading || callsLoading);
+  const { soundEnabled, toggleSound } = useRealtimeAlerts(alertEvents, ordersLoading || callsLoading);
 
   const activeOrderByTable = useMemo(() => {
     const map: Record<string, Order> = {};
@@ -68,7 +68,7 @@ export function WaiterTables() {
   return (
     <div>
       <PageHeader title="Tables" subtitle={`${tables.length} tables · ${counts.available} available, ${counts.occupied} occupied, ${counts.bill_pending} bill pending`} />
-      <div className="mb-4 flex justify-end"><AlertSoundButton enabled={soundEnabled} onEnable={turnSoundOn} /></div>
+      <div className="mb-4 flex justify-end"><AlertSoundButton enabled={soundEnabled} onToggle={toggleSound} /></div>
       {pendingCalls.length > 0 && (
         <div className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 p-4">
           <h2 className="mb-3 flex items-center gap-2 font-semibold text-amber-900"><Bell size={18} /> Customers calling for a waiter</h2>

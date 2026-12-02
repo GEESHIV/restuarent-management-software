@@ -35,7 +35,7 @@ export function KitchenDashboard() {
     })),
     [orders]
   );
-  const { soundEnabled, turnSoundOn } = useRealtimeAlerts(alertEvents, ordersLoading);
+  const { soundEnabled, toggleSound } = useRealtimeAlerts(alertEvents, ordersLoading);
   const pending = activeOrders.filter((o) => o.status === "pending");
   const preparing = activeOrders.filter((o) => o.status === "accepted" || o.status === "preparing");
   const ready = activeOrders.filter((o) => o.status === "ready");
@@ -92,7 +92,7 @@ export function KitchenDashboard() {
   return (
     <div>
       <PageHeader title="Kitchen" subtitle={`${activeOrders.length} active tickets · ${pending.length} new, ${preparing.length} cooking, ${ready.length} ready`} />
-      <div className="mb-4 flex justify-end"><AlertSoundButton enabled={soundEnabled} onEnable={turnSoundOn} /></div>
+      <div className="mb-4 flex justify-end"><AlertSoundButton enabled={soundEnabled} onToggle={toggleSound} /></div>
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="New orders" value={String(pending.length)} icon={<Bell size={18} />} accent="amber" />
         <StatCard label="Cooking" value={String(preparing.length)} icon={<Flame size={18} />} accent="red" />

@@ -36,7 +36,7 @@ export function OwnerOverview() {
     })),
     [orders]
   );
-  const { soundEnabled, turnSoundOn } = useRealtimeAlerts(alertEvents, ordersLoading);
+  const { soundEnabled, toggleSound } = useRealtimeAlerts(alertEvents, ordersLoading);
 
   useEffect(() => {
     if (!rid) return;
@@ -63,7 +63,7 @@ export function OwnerOverview() {
   return (
     <div>
       <PageHeader title="Overview" subtitle={`Today's performance for ${restaurant?.name}`} />
-      <div className="mb-4 flex justify-end"><AlertSoundButton enabled={soundEnabled} onEnable={turnSoundOn} /></div>
+      <div className="mb-4 flex justify-end"><AlertSoundButton enabled={soundEnabled} onToggle={toggleSound} /></div>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label="Today's Revenue" value={formatMoney(todaysRevenue, currency)} icon={<TrendingUp size={18} />} accent="emerald" hint={`${todaysOrders.filter((o) => o.payment_status === "paid").length} paid orders`} />
         <StatCard label="Today's Orders" value={String(todaysOrders.length)} icon={<Receipt size={18} />} accent="sky" hint={`Avg ${formatMoney(avgOrder, currency)}`} />
