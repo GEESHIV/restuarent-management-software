@@ -83,9 +83,11 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
     setRows([]);
     setProgress("Preparing text recognition…");
     try {
-      const text = await readMenuFile(file, (message, amount) => {
-        setProgress(`${message} ${Math.round(amount * 100)}%`);
-      });
+      const text = await readMenuFile(
+        file,
+        (message, amount) => setProgress(`${message} ${Math.round(amount * 100)}%`),
+        [...items.map((item) => item.name), ...categories.map((category) => category.name)]
+      );
       const parsedItems = parseMenuText(text);
       if (parsedItems.length === 0) {
         onNotify("No menu items were detected. Try a clearer image or PDF.", "error");

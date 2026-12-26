@@ -16,7 +16,7 @@ const SIZE_LABELS: Record<string, MenuSize> = {
   large: "large",
 };
 
-const CATEGORY_WORDS = /\b(starters?|appetizers?|soups?|salads?|mains?|main course|curries|breads?|rice|noodles?|pasta|desserts?|beverages?|drinks?|snacks?|sides?|thalis?|combos?|breakfast|lunch|dinner|vegetarian|non[- ]vegetarian|seafood|pizza|burgers?)\b/i;
+const CATEGORY_WORDS = /\b(starters?|appetizers?|soups?|salads?|mains?|main course|curries|breads?|rice|noodles?|pasta|desserts?|beverages?|drinks?|snacks?|sides?|thalis?|combos?|breakfast|lunch|dinner|vegetarian|vegetables?|paneer|non[- ]vegetarian|seafood|pizza|burgers?)\b/i;
 const AMOUNT_PATTERN = /\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?/g;
 const LABELED_SIZE_PATTERN = /\b(half|full|small|medium|large)\s*[:-]?\s*(?:₹|rs\.?|inr)?\s*(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)/gi;
 
@@ -26,7 +26,8 @@ function parseAmount(value: string): number {
 
 function cleanName(value: string): string {
   return value
-    .replace(/^[\s•·●▪*\-–—|]+/, "")
+    .replace(/^[\s•·●▪*=\-–—|]+/, "")
+    .replace(/\b(?:q?rs)\.?\s*$/i, "")
     .replace(/[\s|:;,–—-]+$/, "")
     .replace(/\s{2,}/g, " ")
     .trim();
