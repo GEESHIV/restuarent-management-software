@@ -16,7 +16,13 @@ export function CustomerMenu() {
   const { notify } = useToast();
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [table, setTable] = useState<RestaurantTable | null>(null);
-  const [menu, setMenu] = useState<MenuItem[]>([]);
+  const { data: menu, loading: menuLoading } = useRealtimeQuery<MenuItem>({
+    table: "menu_items",
+    filterColumn: "restaurant_id",
+    filterValue: restaurant?.id,
+    enabled: Boolean(restaurant?.id),
+    orderBy: { column: "sort_order", ascending: true },
+  });
   const { data: categories } = useRealtimeQuery<Category>({
     table: "categories",
     filterColumn: "restaurant_id",
@@ -38,15 +44,17 @@ export function CustomerMenu() {
       if (!tbl) { setLoading(false); return; }
       setTable(tbl as RestaurantTable);
       const rid = (tbl as RestaurantTable).restaurant_id;
-      const [{ data: rest }, { data: items }] = await Promise.all([
-        supabase.from("restaurants").select("*").eq("id", rid).maybeSingle(),
-        supabase.from("menu_items").select("*").eq("restaurant_id", rid).order("sort_order", { ascending: true }),
-      ]);
+      const { data: rest } = await supabase.from("restaurants").select("*").eq("id", rid).maybeSingle();
       setRestaurant(rest as Restaurant);
-      setMenu((items as MenuItem[]) ?? []);
       setLoading(false);
     })();
   }, [tableId]);
+
+  useEffect(() => {
+    if (catFilter !== "all" && !categories.some((category) => category.id === catFilter)) {
+      setCatFilter("all");
+    }
+  }, [categories, catFilter]);
 
   const currency = restaurant?.currency ?? "₹";
   const filtered = menu.filter((m) => m.is_available && (catFilter === "all" || m.category_id === catFilter) && m.name.toLowerCase().includes(search.toLowerCase()));
@@ -94,7 +102,7 @@ export function CustomerMenu() {
     navigate(`/track/${newOrderId}/${accessToken}`);
   }
 
-  if (loading) return <div className="flex min-h-screen items-center justify-center bg-stone-50"><p className="text-stone-400">Loading menu…</p></div>;
+  if (loading || menuLoading) return <div className="flex min-h-screen items-center justify-center bg-stone-50"><p className="text-stone-400">Loading menu…</p></div>;
   if (!table || !restaurant) return <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 gap-3"><EmptyState icon={<Receipt size={48} />} title="Table not found" subtitle="This QR code may be invalid." /></div>;
 
   return (

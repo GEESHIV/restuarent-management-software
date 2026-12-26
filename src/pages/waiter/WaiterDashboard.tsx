@@ -13,7 +13,7 @@ import { TABLE_STATUS_LABEL, TABLE_STATUS_COLOR, ORDER_STATUS_LABEL, ORDER_STATU
 import { formatMoney, computeTotals, timeAgo, elapsedMin } from "@/lib/format";
 import { getMenuItemPrice, getMenuSizes, hasMenuSizes, menuSizeLabel } from "@/lib/menuPricing";
 import { useRealtimeAlerts } from "@/lib/useRealtimeAlerts";
-import type { MenuItem, MenuSize, Order, OrderItem, Payment, Restaurant, RestaurantTable, WaiterCall } from "@/types";
+import type { Category, MenuItem, MenuSize, Order, OrderItem, Payment, Restaurant, RestaurantTable, WaiterCall } from "@/types";
 
 export function WaiterTables() {
   const { restaurant } = useAuth();
@@ -23,6 +23,7 @@ export function WaiterTables() {
   const { data: tables } = useRealtimeQuery<RestaurantTable>({ table: "restaurant_tables", filterColumn: "restaurant_id", filterValue: rid, orderBy: { column: "name", ascending: true } });
   const { data: orders, loading: ordersLoading } = useRealtimeQuery<Order>({ table: "orders", filterColumn: "restaurant_id", filterValue: rid, select: "*, table:restaurant_tables(id,name)", orderBy: { column: "created_at", ascending: false } });
   const { data: calls, loading: callsLoading } = useRealtimeQuery<WaiterCall>({ table: "waiter_calls", filterColumn: "restaurant_id", filterValue: rid, enabled: Boolean(rid), select: "*, table:restaurant_tables(id,name)", orderBy: { column: "created_at", ascending: false } });
+  const { data: categories } = useRealtimeQuery<Category>({ table: "categories", filterColumn: "restaurant_id", filterValue: rid, orderBy: { column: "sort_order", ascending: true } });
   const { data: menu } = useRealtimeQuery<MenuItem>({ table: "menu_items", filterColumn: "restaurant_id", filterValue: rid, select: "*, category:categories(id,name)", orderBy: { column: "sort_order", ascending: true } });
 
   const [orderTable, setOrderTable] = useState<RestaurantTable | null>(null);
@@ -115,14 +116,14 @@ export function WaiterTables() {
           })}
         </div>
       )}
-      {orderTable && <TakeOrderModal table={orderTable} restaurantId={rid!} currency={currency} gstPercentage={restaurant?.gst_percentage ?? 0} servicePercentage={restaurant?.service_charge_percentage ?? 0} menu={menu} onClose={() => setOrderTable(null)} onSent={() => { setOrderTable(null); notify("Order sent to kitchen", "success"); }} />}
+      {orderTable && <TakeOrderModal table={orderTable} restaurantId={rid!} currency={currency} gstPercentage={restaurant?.gst_percentage ?? 0} servicePercentage={restaurant?.service_charge_percentage ?? 0} menu={menu} categories={categories} onClose={() => setOrderTable(null)} onSent={() => { setOrderTable(null); notify("Order sent to kitchen", "success"); }} />}
       {billOrders.length > 0 && <BillModal orders={billOrders} currency={currency} restaurant={restaurant!} onClose={() => setBillOrders([])} onPaid={() => notify("Payment recorded", "success")} />}
     </div>
   );
 }
 
-function TakeOrderModal({ table, restaurantId, currency, gstPercentage, servicePercentage, menu, onClose, onSent }: {
-  table: RestaurantTable; restaurantId: string; currency: string; gstPercentage: number; servicePercentage: number; menu: MenuItem[]; onClose: () => void; onSent: () => void;
+function TakeOrderModal({ table, restaurantId, currency, gstPercentage, servicePercentage, menu, categories, onClose, onSent }: {
+  table: RestaurantTable; restaurantId: string; currency: string; gstPercentage: number; servicePercentage: number; menu: MenuItem[]; categories: Category[]; onClose: () => void; onSent: () => void;
 }) {
   const { notify } = useToast();
   const [cart, setCart] = useState<Record<string, { item: MenuItem; qty: number; note: string; size: MenuSize | null }>>({});
@@ -132,10 +133,11 @@ function TakeOrderModal({ table, restaurantId, currency, gstPercentage, serviceP
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState(false);
 
-  const categories = useMemo(() => {
-    const seen = new Map<string, string>(); menu.forEach((m) => { if (m.category && !seen.has(m.category.id)) seen.set(m.category.id, m.category.name); });
-    return Array.from(seen.entries()).map(([id, name]) => ({ id, name }));
-  }, [menu]);
+  useEffect(() => {
+    if (catFilter !== "all" && !categories.some((category) => category.id === catFilter)) {
+      setCatFilter("all");
+    }
+  }, [categories, catFilter]);
 
   const filteredMenu = menu.filter((m) => m.is_available && (catFilter === "all" || m.category_id === catFilter) && m.name.toLowerCase().includes(search.toLowerCase()));
   const subtotal = Object.values(cart).reduce((s, { item, qty, size }) => s + getMenuItemPrice(item, size) * qty, 0);

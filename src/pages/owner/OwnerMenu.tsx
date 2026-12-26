@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, Pencil, Trash2, BookOpen, ToggleLeft, ToggleRight, Upload } from "lucide-react";
+import { Plus, Pencil, Trash2, BookOpen, ToggleLeft, ToggleRight, Upload, Tag, Check, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { useRealtimeQuery } from "@/lib/useRealtime";
@@ -28,8 +28,80 @@ export function OwnerMenu() {
   const [editing, setEditing] = useState<MenuItem | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [categoryName, setCategoryName] = useState("");
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [savingCategory, setSavingCategory] = useState(false);
   const [catFilter, setCatFilter] = useState<string>("all");
   const filtered = items.filter((i) => catFilter === "all" || i.category_id === catFilter);
+
+  async function saveCategory(category: Category) {
+    const name = categoryName.trim();
+    if (!name) {
+      notify("Category name is required", "error");
+      return;
+    }
+    if (categories.some((current) => current.id !== category.id && current.name.toLowerCase() === name.toLowerCase())) {
+      notify("A category with this name already exists", "error");
+      return;
+    }
+    setSavingCategory(true);
+    const { error } = await supabase.from("categories").update({ name }).eq("id", category.id).eq("restaurant_id", rid);
+    setSavingCategory(false);
+    if (error) {
+      notify(error.message, "error");
+      return;
+    }
+    setEditingCategoryId(null);
+    await Promise.all([refreshCategories(), refresh()]);
+    notify("Category renamed", "success");
+  }
+
+  async function createCategory() {
+    const name = newCategoryName.trim();
+    if (!name) {
+      notify("Category name is required", "error");
+      return;
+    }
+    if (categories.some((category) => category.name.toLowerCase() === name.toLowerCase())) {
+      notify("A category with this name already exists", "error");
+      return;
+    }
+    setSavingCategory(true);
+    const { error } = await supabase.from("categories").insert({
+      restaurant_id: rid!,
+      name,
+      sort_order: categories.length,
+    });
+    setSavingCategory(false);
+    if (error) {
+      notify(error.message, "error");
+      return;
+    }
+    setNewCategoryName("");
+    await refreshCategories();
+    notify("Category added", "success");
+  }
+
+  async function removeCategory(category: Category) {
+    const itemCount = items.filter((item) => item.category_id === category.id).length;
+    const itemMessage = itemCount > 0
+      ? ` Its ${itemCount} ${itemCount === 1 ? "menu item will" : "menu items will"} remain in your menu but become uncategorized.`
+      : "";
+    if (!confirm(`Delete the "${category.name}" category?${itemMessage}`)) return;
+
+    setSavingCategory(true);
+    const { error } = await supabase.from("categories").delete().eq("id", category.id).eq("restaurant_id", rid);
+    setSavingCategory(false);
+    if (error) {
+      notify(error.message, "error");
+      return;
+    }
+    if (catFilter === category.id) setCatFilter("all");
+    await Promise.all([refreshCategories(), refresh()]);
+    notify(`Category "${category.name}" deleted`, "success");
+  }
 
   async function toggleAvailability(item: MenuItem) {
     const { error } = await supabase.from("menu_items").update({ is_available: !item.is_available }).eq("id", item.id);
@@ -50,6 +122,7 @@ export function OwnerMenu() {
     <div>
       <PageHeader title="Menu Management" subtitle={`${items.length} items across ${categories.length} categories`}
         actions={<div className="flex gap-2">
+          <Button variant="outline" onClick={() => setShowCategoryManager(true)}><Tag size={16} /> Categories</Button>
           <Button variant="outline" onClick={() => setShowImport(true)}><Upload size={16} /> Import menu</Button>
           <Button onClick={() => { setEditing(null); setShowForm(true); }}><Plus size={16} /> Add Item</Button>
         </div>} />
@@ -95,6 +168,44 @@ export function OwnerMenu() {
       )}
       {showForm && <MenuItemForm item={editing} categories={categories} restaurantId={rid!} currency={currency} onClose={() => setShowForm(false)} onSaved={() => { setShowForm(false); refresh(); }} onCategoryAdded={refreshCategories} onNotify={notify} />}
       {showImport && <MenuImport categories={categories} items={items} restaurantId={rid!} currency={currency} onClose={() => setShowImport(false)} onImported={() => { setShowImport(false); void refresh(); void refreshCategories(); }} onNotify={notify} />}
+      <Modal open={showCategoryManager} onClose={() => { setShowCategoryManager(false); setEditingCategoryId(null); }} title="Manage categories">
+        <div className="space-y-4">
+          <form onSubmit={(event) => { event.preventDefault(); void createCategory(); }} className="flex gap-2">
+            <Input value={newCategoryName} onChange={(event) => setNewCategoryName(event.target.value)} placeholder="New category name" aria-label="New category name" />
+            <Button type="submit" disabled={savingCategory || !newCategoryName.trim()}><Plus size={16} /> Add</Button>
+          </form>
+          {categories.length === 0 ? (
+            <p className="py-4 text-center text-sm text-stone-500">No categories yet.</p>
+          ) : (
+            <div className="max-h-[55vh] space-y-2 overflow-y-auto">
+              {categories.map((category) => {
+                const itemCount = items.filter((item) => item.category_id === category.id).length;
+                const isEditing = editingCategoryId === category.id;
+                return (
+                  <div key={category.id} className="flex items-center gap-2 rounded-xl border border-stone-200 p-3">
+                    {isEditing ? (
+                      <form onSubmit={(event) => { event.preventDefault(); void saveCategory(category); }} className="flex min-w-0 flex-1 gap-2">
+                        <Input autoFocus value={categoryName} onChange={(event) => setCategoryName(event.target.value)} aria-label={`Rename ${category.name}`} />
+                        <Button type="submit" size="sm" disabled={savingCategory || !categoryName.trim()} aria-label="Save category name"><Check size={16} /></Button>
+                        <Button type="button" variant="ghost" size="sm" disabled={savingCategory} onClick={() => setEditingCategoryId(null)} aria-label="Cancel category rename"><X size={16} /></Button>
+                      </form>
+                    ) : (
+                      <>
+                        <button type="button" onClick={() => { setCatFilter(category.id); setShowCategoryManager(false); }} className="min-w-0 flex-1 text-left">
+                          <span className="block truncate font-medium text-stone-900">{category.name}</span>
+                          <span className="text-xs text-stone-500">{itemCount} {itemCount === 1 ? "item" : "items"}</span>
+                        </button>
+                        <button type="button" onClick={() => { setEditingCategoryId(category.id); setCategoryName(category.name); }} disabled={savingCategory} className="rounded-lg p-2 text-stone-400 hover:bg-stone-100 hover:text-stone-700 disabled:opacity-50" aria-label={`Rename ${category.name}`}><Pencil size={16} /></button>
+                        <button type="button" onClick={() => void removeCategory(category)} disabled={savingCategory} className="rounded-lg p-2 text-stone-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50" aria-label={`Delete ${category.name}`}><Trash2 size={16} /></button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

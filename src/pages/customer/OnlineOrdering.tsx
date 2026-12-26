@@ -17,7 +17,13 @@ export function OnlineOrdering() {
   const navigate = useNavigate();
   const { notify } = useToast();
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
-  const [menu, setMenu] = useState<MenuItem[]>([]);
+  const { data: menu, loading: menuLoading } = useRealtimeQuery<MenuItem>({
+    table: "menu_items",
+    filterColumn: "restaurant_id",
+    filterValue: restaurant?.id,
+    enabled: Boolean(restaurant?.id),
+    orderBy: { column: "sort_order", ascending: true },
+  });
   const { data: categories } = useRealtimeQuery<Category>({
     table: "categories",
     filterColumn: "restaurant_id",
@@ -41,16 +47,15 @@ export function OnlineOrdering() {
       const { data: rest } = await supabase.from("restaurants").select("*").eq("slug", slug).maybeSingle();
       if (!rest) { setLoading(false); return; }
       setRestaurant(rest as Restaurant);
-      const rid = (rest as Restaurant).id;
-      const { data: items } = await supabase
-        .from("menu_items")
-        .select("*")
-        .eq("restaurant_id", rid)
-        .order("sort_order", { ascending: true });
-      setMenu((items as MenuItem[]) ?? []);
       setLoading(false);
     })();
   }, [slug]);
+
+  useEffect(() => {
+    if (catFilter !== "all" && !categories.some((category) => category.id === catFilter)) {
+      setCatFilter("all");
+    }
+  }, [categories, catFilter]);
 
   const currency = restaurant?.currency ?? "₹";
   const filtered = menu.filter((m) => m.is_available && (catFilter === "all" || m.category_id === catFilter) && m.name.toLowerCase().includes(search.toLowerCase()));
@@ -103,7 +108,7 @@ export function OnlineOrdering() {
     navigate(`/track/${newOrderId}/${accessToken}`);
   }
 
-  if (loading) return <div className="flex min-h-screen items-center justify-center bg-stone-50"><p className="text-stone-400">Loading…</p></div>;
+  if (loading || menuLoading) return <div className="flex min-h-screen items-center justify-center bg-stone-50"><p className="text-stone-400">Loading…</p></div>;
   if (!restaurant) return <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 gap-3"><EmptyState icon={<Store size={48} />} title="Restaurant not found" subtitle="This link may be invalid." /></div>;
 
   return (
