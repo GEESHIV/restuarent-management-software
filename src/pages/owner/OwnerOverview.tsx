@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { TrendingUp, Receipt, Users, Wallet, Clock, AlertTriangle, ChefHat } from "lucide-react";
-import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { useRealtimeQuery } from "@/lib/useRealtime";
 import { PageHeader, StatCard } from "@/components/DashboardLayout";
@@ -28,7 +27,12 @@ export function OwnerOverview() {
     filterValue: rid,
     orderBy: { column: "created_at", ascending: false },
   });
-  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const { data: expenses } = useRealtimeQuery<Expense>({
+    table: "expenses",
+    filterColumn: "restaurant_id",
+    filterValue: rid,
+    orderBy: { column: "date", ascending: false },
+  });
   const alertEvents = useMemo(
     () => orders.filter((order) => order.status === "pending").map((order) => ({
       id: `order-${order.id}`,
@@ -37,12 +41,6 @@ export function OwnerOverview() {
     [orders]
   );
   const { soundEnabled, toggleSound } = useRealtimeAlerts(alertEvents, ordersLoading);
-
-  useEffect(() => {
-    if (!rid) return;
-    supabase.from("expenses").select("*").eq("restaurant_id", rid).order("date", { ascending: false })
-      .then(({ data }) => setExpenses((data as Expense[]) ?? []));
-  }, [rid]);
 
   const todaysOrders = useMemo(() => orders.filter((o) => isToday(o.created_at)), [orders]);
   const todaysRevenue = useMemo(
