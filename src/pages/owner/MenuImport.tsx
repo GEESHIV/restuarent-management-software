@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { LoaderCircle, Plus, Search, Trash2, Upload } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { parseMenuText, type ParsedMenuItem } from "@/lib/menuImportParser";
+import { parseMenuCsv } from "@/lib/menuCsvParser";
 import { readMenuFile } from "@/lib/readMenuFile";
 import { searchDishImages, type DishImageSuggestion } from "@/lib/searchDishImages";
 import { HALF_FULL_SIZES, MENU_SIZES, menuSizeLabel } from "@/lib/menuPricing";
@@ -69,9 +70,10 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
 
   async function readFile(file?: File) {
     if (!file) return;
+    const isCsv = file.type === "text/csv" || file.name.toLowerCase().endsWith(".csv");
     const isImage = ["image/jpeg", "image/png", "image/webp"].includes(file.type);
-    if (!isImage && file.type !== "application/pdf") {
-      onNotify("Choose a JPG, PNG, WebP, or PDF menu file", "error");
+    if (!isCsv && !isImage && file.type !== "application/pdf") {
+      onNotify("Choose a CSV, JPG, PNG, WebP, or PDF menu file", "error");
       return;
     }
     if (file.size > 15 * 1024 * 1024) {
@@ -81,16 +83,18 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
 
     setBusy(true);
     setRows([]);
-    setProgress("Preparing text recognition…");
+    setProgress(isCsv ? "Reading CSV file…" : "Preparing text recognition…");
     try {
-      const text = await readMenuFile(
-        file,
-        (message, amount) => setProgress(`${message} ${Math.round(amount * 100)}%`),
-        [...items.map((item) => item.name), ...categories.map((category) => category.name)]
+      const parsedItems = isCsv
+        ? parseMenuCsv(await file.text())
+        : parseMenuText(await readMenuFile(
+          file,
+          (message, amount) => setProgress(`${message} ${Math.round(amount * 100)}%`),
+          [...items.map((item) => item.name), ...categories.map((category) => category.name)]
+        )
       );
-      const parsedItems = parseMenuText(text);
       if (parsedItems.length === 0) {
-        onNotify("No menu items were detected. Try a clearer image or PDF.", "error");
+        onNotify(isCsv ? "No menu items were found in the CSV." : "No menu items were detected. Try a clearer image or PDF.", "error");
       } else {
         const drafts = parsedItems.map(toDraft);
         setRows(drafts);
@@ -258,18 +262,18 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
     <Modal open onClose={onClose} title="Import menu from file" maxWidth="max-w-5xl">
       <div className="space-y-4">
         <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900">
-          Choose a clear menu photo or PDF. Text recognition runs in your browser. Photo searches send dish names to Openverse and only show CC0 or public-domain results. Anonymous search is limited to 10 requests per day, so suggestions are searched automatically for up to 10 items.
+          Upload a CSV with columns such as Name, Category, and Price; use Half Price / Full Price or Small Price / Medium Price / Large Price for size options. Photos and PDFs are read in your browser. Photo suggestions use CC0 or public-domain Openverse results, with up to 10 automatic searches per day.
         </div>
         <input
           ref={inputRef}
           type="file"
-          accept=".pdf,image/jpeg,image/png,image/webp"
+          accept=".csv,.pdf,image/jpeg,image/png,image/webp,text/csv"
           className="hidden"
           onChange={(event) => void readFile(event.target.files?.[0])}
         />
         <Button type="button" variant="outline" disabled={busy || saving} onClick={() => inputRef.current?.click()}>
           {busy ? <LoaderCircle size={16} className="animate-spin" /> : <Upload size={16} />}
-          {busy ? "Reading menu…" : "Choose menu photo or PDF"}
+          {busy ? "Reading menu…" : "Choose menu CSV, photo, or PDF"}
         </Button>
         {progress && <p className="text-sm text-stone-500">{progress}</p>}
 
