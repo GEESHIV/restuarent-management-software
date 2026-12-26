@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
-import { LoaderCircle, Plus, Trash2, Upload } from "lucide-react";
+import { LoaderCircle, Plus, Search, Trash2, Upload } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { parseMenuText, type ParsedMenuItem } from "@/lib/menuImportParser";
 import { readMenuFile } from "@/lib/readMenuFile";
+import { searchDishImages, type DishImageSuggestion } from "@/lib/searchDishImages";
 import { HALF_FULL_SIZES, MENU_SIZES, menuSizeLabel } from "@/lib/menuPricing";
 import { Modal } from "@/components/Modal";
 import { Button, Field, Input, Select } from "@/components/ui";
@@ -19,12 +20,19 @@ interface MenuImportProps {
 }
 
 interface ImportDraft {
+  id: string;
   name: string;
   category: string;
   sizeOption: MenuSizeOption;
   prices: Record<MenuSize, string>;
   isVeg: boolean;
+  imageUrl: string | null;
+  imageSuggestions: DishImageSuggestion[];
+  imageLoading: boolean;
+  imageError: string;
 }
+
+const MAX_AUTOMATIC_PHOTO_SEARCHES = 10;
 
 const EMPTY_PRICES: Record<MenuSize, string> = {
   small: "",
@@ -36,6 +44,7 @@ const EMPTY_PRICES: Record<MenuSize, string> = {
 
 function toDraft(item: ParsedMenuItem): ImportDraft {
   return {
+    id: crypto.randomUUID(),
     name: item.name,
     category: item.category ?? "",
     sizeOption: item.sizeOption,
@@ -44,6 +53,10 @@ function toDraft(item: ParsedMenuItem): ImportDraft {
       ...Object.fromEntries(Object.entries(item.prices).map(([size, price]) => [size, String(price ?? "")])),
     },
     isVeg: item.isVeg,
+    imageUrl: null,
+    imageSuggestions: [],
+    imageLoading: false,
+    imageError: "",
   };
 }
 
@@ -77,8 +90,10 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
       if (parsedItems.length === 0) {
         onNotify("No menu items were detected. Try a clearer image or PDF.", "error");
       } else {
-        setRows(parsedItems.map(toDraft));
-        setProgress(`Found ${parsedItems.length} items. Review them before saving.`);
+        const drafts = parsedItems.map(toDraft);
+        setRows(drafts);
+        setProgress(`Found ${parsedItems.length} items. Searching for photo suggestions…`);
+        void findPhotosAutomatically(drafts);
       }
     } catch (error) {
       onNotify(error instanceof Error ? error.message : "Unable to read this menu file", "error");
@@ -90,17 +105,84 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
   }
 
   function updateRow(index: number, patch: Partial<ImportDraft>) {
-    setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row));
+    setRows((current) => current.map((row, rowIndex) => {
+      if (rowIndex !== index) return row;
+      const changedName = patch.name !== undefined && patch.name.trim() !== row.name.trim();
+      return {
+        ...row,
+        ...patch,
+        ...(changedName ? { imageUrl: null, imageSuggestions: [], imageLoading: false, imageError: "" } : {}),
+      };
+    }));
   }
 
   function addRow() {
     setRows((current) => [...current, {
+      id: crypto.randomUUID(),
       name: "",
       category: "",
       sizeOption: "none",
       prices: { ...EMPTY_PRICES },
       isVeg: true,
+      imageUrl: null,
+      imageSuggestions: [],
+      imageLoading: false,
+      imageError: "",
     }]);
+  }
+
+  async function findImages(rowId: string) {
+    const row = rows.find((item) => item.id === rowId);
+    if (!row?.name.trim()) {
+      onNotify("Enter an item name before searching for a photo", "error");
+      return;
+    }
+
+    await loadImageSuggestions(rowId, row.name.trim());
+  }
+
+  async function loadImageSuggestions(rowId: string, query: string): Promise<string | null> {
+    updateImageRow(rowId, { imageLoading: true, imageError: "" });
+    try {
+      const imageSuggestions = await searchDishImages(query);
+      setRows((current) => current.map((item) => item.id === rowId && item.name.trim() === query
+        ? {
+            ...item,
+            imageLoading: false,
+            imageSuggestions,
+            imageUrl: imageSuggestions[0]?.imageUrl ?? null,
+            imageError: imageSuggestions.length === 0 ? "No CC0 or public-domain photos found for this item." : "",
+          }
+        : item));
+      return null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to search for photos";
+      setRows((current) => current.map((item) => item.id === rowId && item.name.trim() === query
+        ? {
+            ...item,
+            imageLoading: false,
+            imageError: message,
+          }
+        : item));
+      return message;
+    }
+  }
+
+  async function findPhotosAutomatically(drafts: ImportDraft[]) {
+    const searchRows = drafts.slice(0, MAX_AUTOMATIC_PHOTO_SEARCHES);
+    let searched = 0;
+    for (const row of searchRows) {
+      searched += 1;
+      const error = await loadImageSuggestions(row.id, row.name.trim());
+      if (error?.toLowerCase().includes("limit")) break;
+    }
+    setProgress(
+      `Found ${drafts.length} items. Photo search attempted for ${searched}; review results before saving.`
+    );
+  }
+
+  function updateImageRow(rowId: string, patch: Partial<ImportDraft>) {
+    setRows((current) => current.map((row) => row.id === rowId ? { ...row, ...patch } : row));
   }
 
   async function saveItems() {
@@ -154,7 +236,7 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
           is_veg: row.isVeg,
           is_available: true,
           is_bestseller: false,
-          image_url: null,
+          image_url: row.imageUrl,
         };
       });
       const { error } = await supabase.from("menu_items").insert(newItems);
@@ -174,7 +256,7 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
     <Modal open onClose={onClose} title="Import menu from file" maxWidth="max-w-5xl">
       <div className="space-y-4">
         <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900">
-          Choose a clear menu photo or PDF. Text recognition runs in your browser; review the names and prices before adding them.
+          Choose a clear menu photo or PDF. Text recognition runs in your browser. Photo searches send dish names to Openverse and only show CC0 or public-domain results. Anonymous search is limited to 10 requests per day, so suggestions are searched automatically for up to 10 items.
         </div>
         <input
           ref={inputRef}
@@ -200,7 +282,7 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
                 const sizes = row.sizeOption === "half_full" ? HALF_FULL_SIZES : row.sizeOption === "small_medium_large" ? MENU_SIZES : [];
                 const possibleDuplicate = existingNames.has(row.name.trim().toLowerCase());
                 return (
-                  <div key={index} className="rounded-xl border border-stone-200 p-3">
+                  <div key={row.id} className="rounded-xl border border-stone-200 p-3">
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                       <Field label="Item name">
                         <Input value={row.name} onChange={(event) => updateRow(index, { name: event.target.value })} />
@@ -225,6 +307,31 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
                           <Trash2 size={16} />
                         </button>
                       </div>
+                    </div>
+                    <div className="mt-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <Button type="button" variant="outline" size="sm" disabled={row.imageLoading || !row.name.trim()} onClick={() => void findImages(row.id)}>
+                          {row.imageLoading ? <LoaderCircle size={14} className="animate-spin" /> : <Search size={14} />}
+                          {row.imageLoading ? "Searching photos…" : row.imageUrl ? "Change photo" : "Find a free photo"}
+                        </Button>
+                        {row.imageUrl && <span className="text-xs text-emerald-700">Photo selected</span>}
+                      </div>
+                      {row.imageError && <p className="mt-2 text-xs text-amber-700">{row.imageError}</p>}
+                      {row.imageSuggestions.length > 0 && (
+                        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                          {row.imageSuggestions.map((suggestion) => (
+                            <div key={suggestion.id} className={`overflow-hidden rounded-lg border ${row.imageUrl === suggestion.imageUrl ? "border-emerald-500 ring-2 ring-emerald-100" : "border-stone-200"}`}>
+                              <button type="button" onClick={() => updateImageRow(row.id, { imageUrl: suggestion.imageUrl })} className="block w-full text-left">
+                                <img src={suggestion.imageUrl} alt={suggestion.title} className="h-24 w-full bg-stone-100 object-cover" loading="lazy" />
+                                <span className="block truncate px-2 pt-1 text-xs font-medium text-stone-800">{suggestion.title}</span>
+                              </button>
+                              <a href={suggestion.sourceUrl} target="_blank" rel="noreferrer" className="block truncate px-2 pb-2 text-[11px] text-stone-500 hover:text-emerald-700">
+                                {suggestion.creator} · {suggestion.license}
+                              </a>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div className={`mt-3 grid gap-3 ${sizes.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
                       {(sizes.length ? sizes : ["small" as const]).map((size) => (
