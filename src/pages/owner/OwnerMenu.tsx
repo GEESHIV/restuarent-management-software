@@ -38,7 +38,12 @@ export function OwnerMenu() {
   async function removeItem(item: MenuItem) {
     if (!confirm(`Delete "${item.name}"? This cannot be undone.`)) return;
     const { error } = await supabase.from("menu_items").delete().eq("id", item.id);
-    if (error) notify(error.message, "error"); else notify(`Deleted "${item.name}"`, "success");
+    if (error) {
+      notify(error.message, "error");
+    } else {
+      await refresh();
+      notify(`Deleted "${item.name}"`, "success");
+    }
   }
 
   return (
