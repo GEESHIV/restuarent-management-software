@@ -262,7 +262,7 @@ export function MenuImport({ categories, items, restaurantId, currency, onClose,
     <Modal open onClose={onClose} title="Import menu from file" maxWidth="max-w-5xl">
       <div className="space-y-4">
         <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900">
-          Upload a CSV with columns such as Name, Category, and Price; use Half Price / Full Price or Small Price / Medium Price / Large Price for size options. Photos and PDFs are read in your browser. Photo suggestions use CC0 or public-domain Openverse results, with up to 10 automatic searches per day.
+          Upload a CSV with columns such as Name, Category, and Price; use Half Price / Full Price or Small Price / Medium Price / Large Price for size options. Photos and PDFs are read in your browser. Photo suggestions use CC0 or public-domain images from Openverse, with Wikimedia Commons as a fallback.
         </div>
         <input
           ref={inputRef}
