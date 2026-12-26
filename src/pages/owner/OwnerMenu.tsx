@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, Pencil, Trash2, BookOpen, ToggleLeft, ToggleRight } from "lucide-react";
+import { Plus, Pencil, Trash2, BookOpen, ToggleLeft, ToggleRight, Upload } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { useRealtimeQuery } from "@/lib/useRealtime";
@@ -8,8 +8,9 @@ import { Modal } from "@/components/Modal";
 import { Badge, Button, EmptyState, Field, Input, Select, Textarea, VegMark } from "@/components/ui";
 import { useToast } from "@/components/Toast";
 import { formatMoney } from "@/lib/format";
-import { HALF_FULL_SIZES, hasMenuSizes, MENU_SIZES, menuSizeLabel } from "@/lib/menuPricing";
+import { HALF_FULL_SIZES, MENU_SIZES, menuSizeLabel } from "@/lib/menuPricing";
 import type { Category, MenuItem, MenuSize, MenuSizeOption } from "@/types";
+import { MenuImport } from "./MenuImport";
 
 export function OwnerMenu() {
   const { restaurant } = useAuth();
@@ -26,6 +27,7 @@ export function OwnerMenu() {
   });
   const [editing, setEditing] = useState<MenuItem | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [catFilter, setCatFilter] = useState<string>("all");
   const filtered = items.filter((i) => catFilter === "all" || i.category_id === catFilter);
 
@@ -42,7 +44,10 @@ export function OwnerMenu() {
   return (
     <div>
       <PageHeader title="Menu Management" subtitle={`${items.length} items across ${categories.length} categories`}
-        actions={<Button onClick={() => { setEditing(null); setShowForm(true); }}><Plus size={16} /> Add Item</Button>} />
+        actions={<div className="flex gap-2">
+          <Button variant="outline" onClick={() => setShowImport(true)}><Upload size={16} /> Import menu</Button>
+          <Button onClick={() => { setEditing(null); setShowForm(true); }}><Plus size={16} /> Add Item</Button>
+        </div>} />
       <div className="mb-5 flex flex-wrap gap-2">
         <button onClick={() => setCatFilter("all")} className={`rounded-full px-3.5 py-1.5 text-sm font-medium transition ${catFilter === "all" ? "bg-stone-900 text-white" : "bg-white text-stone-600 border border-stone-200 hover:bg-stone-50"}`}>All ({items.length})</button>
         {categories.map((c) => {
@@ -84,6 +89,7 @@ export function OwnerMenu() {
         </div>
       )}
       {showForm && <MenuItemForm item={editing} categories={categories} restaurantId={rid!} currency={currency} onClose={() => setShowForm(false)} onSaved={() => { setShowForm(false); refresh(); }} onCategoryAdded={refreshCategories} onNotify={notify} />}
+      {showImport && <MenuImport categories={categories} items={items} restaurantId={rid!} currency={currency} onClose={() => setShowImport(false)} onImported={() => { setShowImport(false); void refresh(); void refreshCategories(); }} onNotify={notify} />}
     </div>
   );
 }
